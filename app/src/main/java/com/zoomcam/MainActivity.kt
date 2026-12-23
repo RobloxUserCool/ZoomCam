@@ -2612,7 +2612,7 @@ private val GL_FS_CHROMA = "#extension GL_OES_EGL_image_external : require\n" + 
     "float y=dot(s,k);" +
     "cc+=vec2(s.b-y,s.r-y);ys+=y;cnt+=1.0;}}" +
     "cc/=cnt;" +
-    "float y=mix(yc,ys/cnt,0.35);" +
+    "float y=yc;" +
     "float r=y+cc.y;float b=y+cc.x;float g=(y-0.299*r-0.114*b)/0.587;" +
     "gl_FragColor=vec4(clamp(vec3(r,g,b),0.0,1.0),1.0);}"
 
