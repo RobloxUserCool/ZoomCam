@@ -295,7 +295,6 @@ class MainActivity : AppCompatActivity() {
                     if (hz != highZoom) { highZoom = hz; applyMode() }
                 }
             }
-            if (camera != null) applyStab()
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
