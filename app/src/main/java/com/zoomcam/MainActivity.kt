@@ -668,7 +668,7 @@ class MainActivity : AppCompatActivity() {
             var msg: String
             try {
                 var lastPr = -1
-                enhanceVideo(uri) { pr ->
+                enhanceVideo(uri, true) { pr ->
                     if (pr != lastPr) {
                         lastPr = pr
                         runOnUiThread { infoText.text = "Видео " + pr + "%" }
@@ -2088,7 +2088,7 @@ class MainActivity : AppCompatActivity() {
 
     // Видео: декодер -> GPU-фильтр (убирает шум и «квадраты», повышает резкость, увеличивает до ~1080p) -> кодер.
     // Всё на видеокарте, поэтому идёт быстрее, чем если считать на процессоре. Звук копируется как есть.
-    private fun enhanceVideo(uri: Uri, onProgress: (Int) -> Unit): Uri {
+    private fun enhanceVideo(uri: Uri, gentle: Boolean = false, onProgress: (Int) -> Unit): Uri {
         val ex = MediaExtractor()
         var audioEx: MediaExtractor? = null
         var decoder: MediaCodec? = null
@@ -2160,9 +2160,9 @@ class MainActivity : AppCompatActivity() {
             enc.start()
 
             val scale = outW.toFloat() / dw
-            val g = VideoGl(inSurf!!, outW, outH, w, h, scale)
+            val g = VideoGl(inSurf!!, outW, outH, w, h, scale, gentle)
             gl = g
-            lastVideoInfo = (if (g.quality) "полный фильтр" else "БЫСТРЫЙ фильтр (полный не запустился)") + ", " + dw + "x" + dh + " -> " + outW + "x" + outH
+            lastVideoInfo = (if (gentle) "мягкая очистка цвета" else if (g.quality) "полный фильтр" else "БЫСТРЫЙ фильтр (полный не запустился)") + ", " + dw + "x" + dh + " -> " + outW + "x" + outH
             val dec = MediaCodec.createDecoderByType(mime)
             decoder = dec
             dec.configure(vf, g.decSurface, null, 0)
@@ -2600,13 +2600,30 @@ private val GL_FS_S3 = GL_PREC +
     "o=mix(vec3(l),o,1.12);o=(o-0.5)*1.06+0.5;" +
     "gl_FragColor=vec4(clamp(o,0.0,1.0),1.0);}"
 
+private val GL_FS_CHROMA = "#extension GL_OES_EGL_image_external : require\n" + GL_PREC +
+    "varying vec2 vTex;uniform samplerExternalOES sTex;uniform vec2 uPx;" +
+    "void main(){" +
+    "vec3 k=vec3(0.299,0.587,0.114);" +
+    "vec3 c=texture2D(sTex,vTex).rgb;" +
+    "float yc=dot(c,k);" +
+    "vec2 cc=vec2(0.0);float ys=0.0;float cnt=0.0;" +
+    "for(int i=-2;i<=2;i++){for(int j=-2;j<=2;j++){" +
+    "vec3 s=texture2D(sTex,vTex+vec2(float(i),float(j))*uPx).rgb;" +
+    "float y=dot(s,k);" +
+    "cc+=vec2(s.b-y,s.r-y);ys+=y;cnt+=1.0;}}" +
+    "cc/=cnt;" +
+    "float y=mix(yc,ys/cnt,0.35);" +
+    "float r=y+cc.y;float b=y+cc.x;float g=(y-0.299*r-0.114*b)/0.587;" +
+    "gl_FragColor=vec4(clamp(vec3(r,g,b),0.0,1.0),1.0);}"
+
 private class VideoGl(
     outSurface: Surface,
     private val outW: Int,
     private val outH: Int,
     private val srcW: Int,
     private val srcH: Int,
-    private val scale: Float
+    private val scale: Float,
+    private val gentle: Boolean = false
 ) {
     private var dpy: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var ctx: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -2615,6 +2632,7 @@ private class VideoGl(
     private var progS1 = 0
     private var progT = 0
     private var progS3 = 0
+    private var progGentle = 0
     private var tex = 0
     private val tm = FloatArray(16)
     private val frames = Semaphore(0)
@@ -2647,6 +2665,7 @@ private class VideoGl(
         EGL14.eglMakeCurrent(dpy, surf, surf, ctx)
 
         progFast = link(GL_VS_EXT, GL_FS_FAST)
+        if (gentle) progGentle = link(GL_VS_EXT, GL_FS_CHROMA)
         // сложный конвейер; если телефон его не тянет, останется быстрый вариант
         try {
             progS1 = link(GL_VS_EXT, GL_FS_S1)
@@ -2742,9 +2761,22 @@ private class VideoGl(
     private fun loc(p: Int, name: String) = GLES20.glGetUniformLocation(p, name)
 
     fun draw(ptsNs: Long) {
-        if (!quality) drawFast() else drawQuality()
+        if (gentle) drawGentle() else if (!quality) drawFast() else drawQuality()
         EGLExt.eglPresentationTimeANDROID(dpy, surf, ptsNs)
         EGL14.eglSwapBuffers(dpy, surf)
+    }
+
+    private fun drawGentle() {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, outW, outH)
+        GLES20.glUseProgram(progGentle)
+        bindQuad(progGentle)
+        GLES20.glUniformMatrix4fv(loc(progGentle, "uTm"), 1, false, tm, 0)
+        GLES20.glUniform2f(loc(progGentle, "uPx"), 1f / srcW, 1f / srcH)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(0x8D65, tex)
+        GLES20.glUniform1i(loc(progGentle, "sTex"), 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
     private fun drawFast() {
