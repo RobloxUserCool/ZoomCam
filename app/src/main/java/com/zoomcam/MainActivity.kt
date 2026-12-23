@@ -650,11 +650,41 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "Ошибка записи: " + ev.error, Toast.LENGTH_LONG).show()
                     } else {
                         Toast.makeText(this, "Сохранено: DCIM/Camera", Toast.LENGTH_LONG).show()
+                        if (aiOn) enhanceRecordedVideo(ev.outputResults.outputUri)
                     }
                 }
                 else -> {}
             }
         }
+    }
+
+    // Очистка только что записанного видео: цветовой шум, квадраты сжатия, выравнивание качества
+    private fun enhanceRecordedVideo(uri: Uri) {
+        if (aiBusy) return
+        aiBusy = true
+        infoText.text = "ИИ чистит видео 0%"
+        Toast.makeText(this, "ИИ чистит видео, результат появится в галерее как _AI", Toast.LENGTH_LONG).show()
+        Thread {
+            var msg: String
+            try {
+                var lastPr = -1
+                enhanceVideo(uri) { pr ->
+                    if (pr != lastPr) {
+                        lastPr = pr
+                        runOnUiThread { infoText.text = "Видео " + pr + "%" }
+                    }
+                }
+                msg = "Видео очищено: " + lastVideoInfo
+            } catch (e: Throwable) {
+                msg = "Очистка видео не получилась: " + e.message
+            }
+            runOnUiThread {
+                aiBusy = false
+                infoText.text = "зум до " + fmt(maxZ) + "x"
+                loadLastThumb()
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 
     private fun takePhoto() {
