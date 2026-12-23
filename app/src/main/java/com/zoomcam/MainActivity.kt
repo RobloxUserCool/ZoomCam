@@ -2607,7 +2607,7 @@ private val GL_FS_CHROMA = "#extension GL_OES_EGL_image_external : require\n" + 
     "vec3 c=texture2D(sTex,vTex).rgb;" +
     "float yc=dot(c,k);" +
     "vec2 cc=vec2(0.0);float ys=0.0;float cnt=0.0;" +
-    "for(int i=-2;i<=2;i++){for(int j=-2;j<=2;j++){" +
+    "for(int i=-4;i<=4;i++){for(int j=-4;j<=4;j++){" +
     "vec3 s=texture2D(sTex,vTex+vec2(float(i),float(j))*uPx).rgb;" +
     "float y=dot(s,k);" +
     "cc+=vec2(s.b-y,s.r-y);ys+=y;cnt+=1.0;}}" +
