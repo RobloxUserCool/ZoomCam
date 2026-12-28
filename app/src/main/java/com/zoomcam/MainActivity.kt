@@ -262,6 +262,7 @@ class MainActivity : AppCompatActivity() {
 
     // Плавный зум: доля пути до цели считается по времени между кадрами, поэтому скорость одинакова при 30 и 60 к/с
     private var lastFrameNs = 0L
+    private var zoomVel = 0.0
 
     private val frameCb = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -272,16 +273,28 @@ class MainActivity : AppCompatActivity() {
             if (camera != null && maxZ >= minZ) {
                 val c = curZ.coerceIn(minZ, maxZ)
                 val t = targetZ.coerceIn(minZ, maxZ)
-                // около 0.12 за кадр при 60 к/с
-                val k = 1.0 - Math.exp(-9.0 * dt)
-                val next = exp(ln(c.toDouble()) + (ln(t.toDouble()) - ln(c.toDouble())) * k).toFloat()
-                curZ = if (abs(next - t) < 0.002f * t) t else next
+                // пружина без раскачки: камера мягко разгоняется и мягко тормозит
+                val x = ln(c.toDouble())
+                val goal = ln(t.toDouble())
+                val omega = 12.0
+                // ограничиваем скорость, чтобы резкий рывок ползунка не превращался в скачок
+                val d = (x - goal).coerceIn(-0.55, 0.55)
+                val tmp = (zoomVel + omega * d) * dt
+                val ek = Math.exp(-omega * dt)
+                zoomVel = (zoomVel - omega * tmp) * ek
+                val nx = (x - d) + (d + tmp) * ek
+                curZ = if (abs(nx - goal) < 0.002 && abs(zoomVel) < 0.02) {
+                    zoomVel = 0.0
+                    t
+                } else {
+                    exp(nx).toFloat().coerceIn(minZ, maxZ)
+                }
 
                 if (curZ != lastApplied) {
                     // до предела камеры зумит сама камера, остальное добираем увеличением картинки
                     val hw = curZ.coerceIn(minZ, maxOf(minZ, hwMaxZ))
                     // аппаратный зум меняем только при заметном изменении, чтобы камера не дёргалась
-                    if (abs(hw - lastHw) > 0.002f * hw) {
+                    if (abs(hw - lastHw) > 0.0005f * hw) {
                         camera?.cameraControl?.setZoomRatio(hw)
                         lastHw = hw
                     }
@@ -586,7 +599,7 @@ class MainActivity : AppCompatActivity() {
             focusLocked = false
             previewView.scaleX = 1f; previewView.scaleY = 1f
             previewView.translationX = 0f; previewView.translationY = 0f
-            baseScale = 1f; stabAmt = 0f
+            baseScale = 1f; stabAmt = 0f; zoomVel = 0.0
             camera = p.bindToLifecycle(this, selector, preview, vc, ic)
             videoCapture = vc
             imageCapture = ic
@@ -619,7 +632,6 @@ class MainActivity : AppCompatActivity() {
         if (curZ > hwMaxZ + 0.01f || targetZ > hwMaxZ + 0.01f) {
             Toast.makeText(this, "В видео зум только до " + fmt(hwMaxZ) + "x", Toast.LENGTH_SHORT).show()
             targetZ = hwMaxZ.coerceAtLeast(minZ)
-            curZ = targetZ
             zoomSeek.progress = zoomToSeek(targetZ)
             updateZoomChips()
         }
@@ -638,6 +650,7 @@ class MainActivity : AppCompatActivity() {
                 is VideoRecordEvent.Start -> {
                     isRecording = true
                     setRecUi(true)
+                    zoomSeek.progress = zoomToSeek(targetZ)
                     applyMode()
                 }
                 is VideoRecordEvent.Status -> {
@@ -649,6 +662,7 @@ class MainActivity : AppCompatActivity() {
                     isRecording = false
                     ui.postDelayed({ loadLastThumb() }, 1200)
                     setRecUi(false)
+                    zoomSeek.progress = zoomToSeek(targetZ)
                     applyMode()
                     if (ev.hasError()) {
                         Toast.makeText(this, "Ошибка записи: " + ev.error, Toast.LENGTH_LONG).show()
@@ -2475,17 +2489,27 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             // стабилизация: оптическая, а если её нет, то электронная
-            val kind = stabKind(cam)
-            if (kind == 1) {
+            val oisModes = c2info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            val eisModes = c2info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            if (oisModes != null && oisModes.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
                 b.setCaptureRequestOption(
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                     if (stabOn) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
                 )
-            } else if (kind == 2) {
+            }
+            if (eisModes != null && eisModes.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
                 b.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     if (stabOn) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
+            }
+            if (isRecording) {
+                if (nrModes != null && nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                    b.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+                }
+                if (edgeModes != null && edgeModes.contains(CaptureRequest.EDGE_MODE_FAST)) {
+                    b.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+                }
             }
             Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(b.build())
         } catch (e: Exception) {
@@ -2529,11 +2553,17 @@ class MainActivity : AppCompatActivity() {
         updateZoomChips()
     }
 
-    private fun seekToZoom(p: Int): Float =
-        if (maxZ <= minZ) minZ else minZ * (maxZ / minZ).pow(p / 1000f)
+    private fun sliderMax(): Float = if (recording != null) minOf(maxZ, hwMaxZ) else maxZ
 
-    private fun zoomToSeek(z: Float): Int =
-        if (maxZ <= minZ) 0 else (ln(z / minZ) / ln(maxZ / minZ) * 1000f).toInt().coerceIn(0, 1000)
+    private fun seekToZoom(p: Int): Float {
+        val top = sliderMax()
+        return if (top <= minZ) minZ else minZ * (top / minZ).pow(p / 1000f)
+    }
+
+    private fun zoomToSeek(z: Float): Int {
+        val top = sliderMax()
+        return if (top <= minZ) 0 else (ln(z / minZ) / ln(top / minZ) * 1000f).toInt().coerceIn(0, 1000)
+    }
 
     private fun fmt(z: Float) = if (z >= 10f) z.toInt().toString() else String.format(Locale.US, "%.1f", z)
 }
