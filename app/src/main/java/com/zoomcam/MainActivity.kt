@@ -273,7 +273,7 @@ class MainActivity : AppCompatActivity() {
                 val c = curZ.coerceIn(minZ, maxZ)
                 val t = targetZ.coerceIn(minZ, maxZ)
                 // около 0.12 за кадр при 60 к/с
-                val k = 1.0 - Math.exp(-7.6 * dt)
+                val k = 1.0 - Math.exp(-9.0 * dt)
                 val next = exp(ln(c.toDouble()) + (ln(t.toDouble()) - ln(c.toDouble())) * k).toFloat()
                 curZ = if (abs(next - t) < 0.002f * t) t else next
 
@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                     // до предела камеры зумит сама камера, остальное добираем увеличением картинки
                     val hw = curZ.coerceIn(minZ, maxOf(minZ, hwMaxZ))
                     // аппаратный зум меняем только при заметном изменении, чтобы камера не дёргалась
-                    if (abs(hw - lastHw) > 0.01f * hw) {
+                    if (abs(hw - lastHw) > 0.002f * hw) {
                         camera?.cameraControl?.setZoomRatio(hw)
                         lastHw = hw
                     }
@@ -295,18 +295,20 @@ class MainActivity : AppCompatActivity() {
                     if (hz != highZoom) { highZoom = hz; applyMode() }
                 }
             }
+            if (camera != null) applyStab(dt)
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
-    private fun applyStab() {
+    private fun applyStab(dt: Double) {
         val view = previewView
         if (view.width == 0 || view.height == 0) return
-        val target = if (stabOn && curZ >= 2.5f) 1f else 0f
-        stabAmt += (target - stabAmt) * 0.08f
+        val target = if (stabOn && !isRecording && curZ >= 2.5f) 1f else 0f
+        stabAmt += (target - stabAmt) * (1.0 - Math.exp(-5.0 * dt)).toFloat()
         if (abs(stabAmt - target) < 0.001f) stabAmt = target
         // небольшой запас по краям, чтобы при сдвиге не было чёрных полос
-        val s = baseScale * (1f + 0.12f * stabAmt)
+        // не меньше 1, иначе пределы сдвига станут отрицательными и приложение упадёт
+        val s = maxOf(1f, baseScale * (1f + 0.12f * stabAmt))
         // сдвиг в пикселях = фокусное расстояние * зум * угол дрожи; знак при тесте может понадобиться поменять
         val fpx = view.width * 0.77
         val limX = (s - 1.0) * view.width / 2.0
@@ -426,7 +428,7 @@ class MainActivity : AppCompatActivity() {
         // щипок = зум, тап = фокус
         val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
-                setTarget(targetZ * d.scaleFactor.pow(1.5f))
+                setTarget(targetZ * d.scaleFactor.pow(1.35f))
                 return true
             }
         })
@@ -583,6 +585,8 @@ class MainActivity : AppCompatActivity() {
             hwMaxZ = 1f; lastHw = 0f
             focusLocked = false
             previewView.scaleX = 1f; previewView.scaleY = 1f
+            previewView.translationX = 0f; previewView.translationY = 0f
+            baseScale = 1f; stabAmt = 0f
             camera = p.bindToLifecycle(this, selector, preview, vc, ic)
             videoCapture = vc
             imageCapture = ic
@@ -811,9 +815,9 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     val cb: (Int) -> Unit = { pr -> runOnUiThread { infoText.text = "Чищу " + pr + "%" } }
                     val clean = if (st.used >= 2) {
-                        NlmDenoise.run(stacked, cb, 0f, 1.2f, 0f, 2, 1.5f, 3f, 2)
+                        NlmDenoise.run(stacked, cb, 0f, 1.2f, 0f, 3, 1.5f, 3f, 2)
                     } else {
-                        NlmDenoise.run(stacked, cb, 0f, 1.6f, 0f, 2, 2.2f, 8f, 3)
+                        NlmDenoise.run(stacked, cb, 0f, 1.6f, 0f, 4, 2.2f, 8f, 3)
                     }
                     val big = if (clean.width != st.outW || clean.height != st.outH) NlmDenoise.upscale(clean, st.outW, st.outH) else clean
                     val res = NlmDenoise.sharpen(big, 0.8f, if (st.extra > 1.5f) 2 else 1)
@@ -846,7 +850,8 @@ class MainActivity : AppCompatActivity() {
         val swap = st.rot == 90 || st.rot == 270
         val fullW = if (swap) h0 else w0
         val fullH = if (swap) w0 else h0
-        val k = Math.min(1f, 1600f / Math.max(fullW, fullH))
+        val maxSide = if (Runtime.getRuntime().maxMemory() >= 384L * 1024 * 1024) 2048f else 1600f
+        val k = Math.min(1f, maxSide / Math.max(fullW, fullH))
         val outW = Math.max(160, (fullW * k).toInt())
         val outH = Math.max(160, (fullH * k).toInt())
         // склеиваем и чистим шум на родном разрешении (до растягивания), иначе шум растягивается в пятна
@@ -883,6 +888,14 @@ class MainActivity : AppCompatActivity() {
         val w0 = bo.outWidth
         val h0 = bo.outHeight
         if (w0 <= 0 || h0 <= 0) return null
+        // уменьшаем ещё при чтении, чтобы не держать в памяти огромный кадр
+        val swap = deg == 90 || deg == 270
+        val needW = if (swap) oh else ow
+        val needH = if (swap) ow else oh
+        val cropK = if (extra > 1.02f) extra else 1f
+        var sample = 1
+        while (w0 / cropK / (sample * 2) >= needW && h0 / cropK / (sample * 2) >= needH) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         var bmp: Bitmap
         if (extra > 1.02f) {
             val cw = (w0 / extra).toInt().coerceIn(16, w0)
@@ -891,12 +904,12 @@ class MainActivity : AppCompatActivity() {
             val top = (h0 - ch) / 2
             @Suppress("DEPRECATION")
             val dec = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false) ?: return null
-            val part = dec.decodeRegion(Rect(left, top, left + cw, top + ch), null)
+            val part = dec.decodeRegion(Rect(left, top, left + cw, top + ch), opts)
             dec.recycle()
             if (part == null) return null
             bmp = part
         } else {
-            bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         }
         if (deg != 0) {
             val m = Matrix().apply { postRotate(deg.toFloat()) }
@@ -1935,7 +1948,7 @@ class MainActivity : AppCompatActivity() {
             put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
         }
         val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 97, it) }
     }
 
     // ---------- окно «Улучшение качества» ----------
@@ -2424,7 +2437,7 @@ class MainActivity : AppCompatActivity() {
             val es = cam.cameraInfo.exposureState
             if (es.isExposureCompensationSupported) {
                 val r = es.exposureCompensationRange
-                val idx = if (mode == 1) r.upper else 0
+                val idx = if (mode == 1) r.upper / 2 else 0
                 cam.cameraControl.setExposureCompensationIndex(idx)
             }
             // 2) цвет и шумоподавление через Camera2
@@ -2606,13 +2619,15 @@ private val GL_FS_CHROMA = "#extension GL_OES_EGL_image_external : require\n" + 
     "vec3 k=vec3(0.299,0.587,0.114);" +
     "vec3 c=texture2D(sTex,vTex).rgb;" +
     "float yc=dot(c,k);" +
-    "vec2 cc=vec2(0.0);float ys=0.0;float cnt=0.0;" +
+    "vec2 cc=vec2(0.0);float cw=0.0;float ys=0.0;float yw=0.0;" +
     "for(int i=-4;i<=4;i++){for(int j=-4;j<=4;j++){" +
-    "vec3 s=texture2D(sTex,vTex+vec2(float(i),float(j))*uPx).rgb;" +
-    "float y=dot(s,k);" +
-    "cc+=vec2(s.b-y,s.r-y);ys+=y;cnt+=1.0;}}" +
-    "cc/=cnt;" +
-    "float y=yc;" +
+    "vec3 s=texture2D(sTex,vTex+vec2(float(i),float(j))*uPx*2.0).rgb;" +
+    "float y=dot(s,k);float d=y-yc;" +
+    "float w=exp(-d*d*90.0);" +
+    "cc+=vec2(s.b-y,s.r-y)*w;cw+=w;" +
+    "if(i>=-1&&i<=1&&j>=-1&&j<=1){float v=exp(-d*d*600.0);ys+=y*v;yw+=v;}}}" +
+    "cc/=cw;" +
+    "float y=mix(yc,ys/yw,0.45);" +
     "float r=y+cc.y;float b=y+cc.x;float g=(y-0.299*r-0.114*b)/0.587;" +
     "gl_FragColor=vec4(clamp(vec3(r,g,b),0.0,1.0),1.0);}"
 
