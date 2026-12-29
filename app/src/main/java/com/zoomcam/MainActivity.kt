@@ -80,6 +80,11 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.SurfaceOutput
+import androidx.camera.core.SurfaceProcessor
+import androidx.camera.core.SurfaceRequest
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
@@ -321,7 +326,9 @@ class MainActivity : AppCompatActivity() {
         if (abs(stabAmt - target) < 0.001f) stabAmt = target
         // небольшой запас по краям, чтобы при сдвиге не было чёрных полос
         // не меньше 1, иначе пределы сдвига станут отрицательными и приложение упадёт
-        val s = maxOf(1f, baseScale * (1f + 0.12f * stabAmt))
+        val rec = recording != null
+        zoomProcessor.zoom = if (rec) maxOf(1f, baseScale) else 1f
+        val s = maxOf(1f, (if (rec) 1f else baseScale) * (1f + 0.12f * stabAmt))
         // сдвиг в пикселях = фокусное расстояние * зум * угол дрожи; знак при тесте может понадобиться поменять
         val fpx = view.width * 0.77
         val limX = (s - 1.0) * view.width / 2.0
@@ -448,8 +455,9 @@ class MainActivity : AppCompatActivity() {
         val tap = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 val sc = previewView.scaleX
-                val lx = previewView.pivotX + (e.x - previewView.pivotX) / sc
-                val ly = previewView.pivotY + (e.y - previewView.pivotY) / sc
+                val k = sc * zoomProcessor.zoom
+                val lx = previewView.pivotX + (e.x - previewView.pivotX) / k
+                val ly = previewView.pivotY + (e.y - previewView.pivotY) / k
                 val pt = previewView.meteringPointFactory.createPoint(lx, ly)
                 if (focusLocked) {
                     // фокус держится на выбранном предмете, пока не выключишь кнопку 🎯 (яркость не трогаем)
@@ -506,6 +514,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
+        if (code != 10) return   // ответы на другие запросы (галерея) камеру не перезапускают
         if (hasPerm(Manifest.permission.CAMERA)) startCamera()
         else {
             Toast.makeText(this, "Нужен доступ к камере", Toast.LENGTH_LONG).show()
@@ -600,7 +609,11 @@ class MainActivity : AppCompatActivity() {
             previewView.scaleX = 1f; previewView.scaleY = 1f
             previewView.translationX = 0f; previewView.translationY = 0f
             baseScale = 1f; stabAmt = 0f; zoomVel = 0.0
-            camera = p.bindToLifecycle(this, selector, preview, vc, ic)
+            val group = UseCaseGroup.Builder()
+                .addUseCase(preview).addUseCase(vc).addUseCase(ic)
+                .addEffect(ZoomEffect(zoomProcessor))
+                .build()
+            camera = p.bindToLifecycle(this, selector, group)
             videoCapture = vc
             imageCapture = ic
             zoomLive = camera!!.cameraInfo.zoomState
@@ -628,12 +641,6 @@ class MainActivity : AppCompatActivity() {
         if (cur != null) {
             cur.stop()
             return
-        }
-        if (curZ > hwMaxZ + 0.01f || targetZ > hwMaxZ + 0.01f) {
-            Toast.makeText(this, "В видео зум только до " + fmt(hwMaxZ) + "x", Toast.LENGTH_SHORT).show()
-            targetZ = hwMaxZ.coerceAtLeast(minZ)
-            zoomSeek.progress = zoomToSeek(targetZ)
-            updateZoomChips()
         }
         val name = "ZoomCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
@@ -2540,20 +2547,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setTarget(z: Float, updateSeek: Boolean = true) {
-        val lim = if (recording != null) minOf(maxZ, hwMaxZ) else maxZ
-        if (recording != null && z > lim * 1.02f) {
-            val now = System.currentTimeMillis()
-            if (now - lastHint > 2500) {
-                lastHint = now
-                Toast.makeText(this, "Во время записи зум только до " + fmt(lim) + "x", Toast.LENGTH_SHORT).show()
-            }
-        }
-        targetZ = z.coerceIn(minZ, maxOf(minZ, lim))
+        targetZ = z.coerceIn(minZ, maxOf(minZ, maxZ))
         if (updateSeek) zoomSeek.progress = zoomToSeek(targetZ)
         updateZoomChips()
     }
 
-    private fun sliderMax(): Float = if (recording != null) minOf(maxZ, hwMaxZ) else maxZ
+    private fun sliderMax(): Float = maxZ
 
     private fun seekToZoom(p: Int): Float {
         val top = sliderMax()
@@ -3514,5 +3513,134 @@ private class BurstStack(val w: Int, val h: Int) {
             o[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
         return o
+    }
+}
+
+// Программный зум для видео: каждый кадр камеры обрезается по центру и растягивается,
+// поэтому приближение попадает и на экран, и в записанный файл
+private val zoomProcessor by lazy { ZoomProcessor() }
+
+private class ZoomEffect(p: ZoomProcessor) : CameraEffect(
+    CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE, p.executor, p, androidx.core.util.Consumer<Throwable> { }
+)
+
+private class ZoomProcessor : SurfaceProcessor {
+    @Volatile var zoom = 1f
+
+    private val thread = android.os.HandlerThread("zoom-gl").apply { start() }
+    private val handler = Handler(thread.looper)
+    val executor = java.util.concurrent.Executor { handler.post(it) }
+
+    private var dpy: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var ctx: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var cfg: EGLConfig? = null
+    private var idle: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var prog = 0
+    private val outputs = HashMap<SurfaceOutput, EGLSurface>()
+    private val texM = FloatArray(16)
+    private val outM = FloatArray(16)
+    private val quad: FloatBuffer = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+        put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
+        position(0)
+    }
+
+    private fun setup() {
+        if (dpy != EGL14.EGL_NO_DISPLAY) return
+        dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val ver = IntArray(2)
+        EGL14.eglInitialize(dpy, ver, 0, ver, 1)
+        val cfgs = arrayOfNulls<EGLConfig>(1)
+        val num = IntArray(1)
+        EGL14.eglChooseConfig(dpy, intArrayOf(
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            0x3142, 1, EGL14.EGL_NONE
+        ), 0, cfgs, 0, 1, num, 0)
+        cfg = cfgs[0]
+        ctx = EGL14.eglCreateContext(dpy, cfg, EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+        idle = EGL14.eglCreatePbufferSurface(dpy, cfg,
+            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
+        EGL14.eglMakeCurrent(dpy, idle, idle, ctx)
+
+        prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, shader(GLES20.GL_VERTEX_SHADER,
+            "uniform mat4 uTm;uniform float uZoom;attribute vec4 aPos;attribute vec2 aTex;varying vec2 vTex;" +
+            "void main(){gl_Position=aPos;vec2 t=(aTex-0.5)/uZoom+0.5;vTex=(uTm*vec4(t,0.0,1.0)).xy;}"))
+        GLES20.glAttachShader(prog, shader(GLES20.GL_FRAGMENT_SHADER,
+            "#extension GL_OES_EGL_image_external : require\nprecision mediump float;" +
+            "varying vec2 vTex;uniform samplerExternalOES sTex;void main(){gl_FragColor=texture2D(sTex,vTex);}"))
+        GLES20.glLinkProgram(prog)
+    }
+
+    private fun shader(type: Int, src: String): Int {
+        val s = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(s, src)
+        GLES20.glCompileShader(s)
+        return s
+    }
+
+    override fun onInputSurface(request: SurfaceRequest) {
+        setup()
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        val tex = t[0]
+        GLES20.glBindTexture(0x8D65, tex)
+        GLES20.glTexParameteri(0x8D65, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(0x8D65, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(0x8D65, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(0x8D65, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val st = SurfaceTexture(tex)
+        st.setDefaultBufferSize(request.resolution.width, request.resolution.height)
+        val surface = Surface(st)
+        st.setOnFrameAvailableListener({ draw(it, tex) }, handler)
+        request.provideSurface(surface, executor) {
+            st.setOnFrameAvailableListener(null)
+            st.release()
+            surface.release()
+            GLES20.glDeleteTextures(1, intArrayOf(tex), 0)
+        }
+    }
+
+    override fun onOutputSurface(output: SurfaceOutput) {
+        setup()
+        val surface = output.getSurface(executor) {
+            output.close()
+            outputs.remove(output)?.let { EGL14.eglDestroySurface(dpy, it) }
+        }
+        outputs[output] = EGL14.eglCreateWindowSurface(dpy, cfg, surface, intArrayOf(EGL14.EGL_NONE), 0)
+    }
+
+    private fun draw(st: SurfaceTexture, tex: Int) {
+        try {
+            EGL14.eglMakeCurrent(dpy, idle, idle, ctx)
+            st.updateTexImage()
+            st.getTransformMatrix(texM)
+            for ((output, surf) in outputs) {
+                output.updateTransformMatrix(outM, texM)
+                if (!EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) continue
+                GLES20.glViewport(0, 0, output.size.width, output.size.height)
+                GLES20.glUseProgram(prog)
+                val aPos = GLES20.glGetAttribLocation(prog, "aPos")
+                val aTex = GLES20.glGetAttribLocation(prog, "aTex")
+                quad.position(0)
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+                GLES20.glEnableVertexAttribArray(aPos)
+                quad.position(2)
+                GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, quad)
+                GLES20.glEnableVertexAttribArray(aTex)
+                GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uTm"), 1, false, outM, 0)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uZoom"), zoom)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(0x8D65, tex)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "sTex"), 0)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                EGLExt.eglPresentationTimeANDROID(dpy, surf, st.timestamp)
+                EGL14.eglSwapBuffers(dpy, surf)
+            }
+        } catch (t: Throwable) {
+            // кадр после закрытия камеры просто пропускаем
+        }
     }
 }
