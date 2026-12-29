@@ -297,7 +297,9 @@ class MainActivity : AppCompatActivity() {
 
                 if (curZ != lastApplied) {
                     // до предела камеры зумит сама камера, остальное добираем увеличением картинки
-                    val hw = curZ.coerceIn(minZ, maxOf(minZ, hwMaxZ))
+                    // при записи телефон не слушает зум камеры: держим её на 1x, весь зум делает обрезка кадра
+                    val hwTop = if (recording != null) 1f else hwMaxZ
+                    val hw = curZ.coerceIn(minZ, maxOf(minZ, hwTop))
                     // аппаратный зум меняем только при заметном изменении, чтобы камера не дёргалась
                     if (abs(hw - lastHw) > 0.0005f * hw) {
                         camera?.cameraControl?.setZoomRatio(hw)
@@ -642,6 +644,12 @@ class MainActivity : AppCompatActivity() {
             cur.stop()
             return
         }
+        // до старта записи возвращаем камеру на 1x, дальше приближаем обрезкой кадра
+        val base = curZ.coerceIn(minZ, maxOf(minZ, 1f))
+        camera?.cameraControl?.setZoomRatio(base)
+        lastHw = base
+        baseScale = curZ / base
+        lastApplied = curZ
         val name = "ZoomCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -667,6 +675,8 @@ class MainActivity : AppCompatActivity() {
                 is VideoRecordEvent.Finalize -> {
                     recording = null
                     isRecording = false
+                    lastHw = 0f
+                    lastApplied = -1f   // вернуть зум самой камеры
                     ui.postDelayed({ loadLastThumb() }, 1200)
                     setRecUi(false)
                     zoomSeek.progress = zoomToSeek(targetZ)
@@ -720,7 +730,7 @@ class MainActivity : AppCompatActivity() {
         val ic = imageCapture ?: return
         val shotZoom = curZ
         val shotMode = mode
-        val hwNow = curZ.coerceIn(minZ, maxOf(minZ, hwMaxZ))
+        val hwNow = if (recording != null && lastHw > 0f) lastHw else curZ.coerceIn(minZ, maxOf(minZ, hwMaxZ))
         val extraZ = if (hwNow > 0f) curZ / hwNow else 1f
         val name = "ZoomCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
