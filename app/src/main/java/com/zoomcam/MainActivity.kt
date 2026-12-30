@@ -313,7 +313,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     baseScale = if (lastHw > 0f) curZ / lastHw else 1f
                     lastApplied = curZ
-                    zoomLabel.text = fmt(curZ) + "x"
+                    val zTxt = fmt(curZ) + "x"
+                    if (zoomLabel.text.toString() != zTxt) zoomLabel.text = zTxt
                     if (zoomLabel.alpha < 1f) { zoomLabel.animate().cancel(); zoomLabel.alpha = 1f }
                     ui.removeCallbacks(hideZoomLabel)
                     ui.postDelayed(hideZoomLabel, 1300)
@@ -583,11 +584,11 @@ class MainActivity : AppCompatActivity() {
                         ext.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
                     }
                     if (fps <= 30) {
-                        if (nr != null && nr.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
-                            ext.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                        if (nr != null && nr.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                            ext.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
                         }
-                        if (edge != null && edge.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY)) {
-                            ext.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+                        if (edge != null && edge.contains(CaptureRequest.EDGE_MODE_FAST)) {
+                            ext.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
                         }
                     }
                 }
@@ -2484,8 +2485,8 @@ class MainActivity : AppCompatActivity() {
             val b = CaptureRequestOptions.Builder()
             // сглаживание при сильном зуме: сильное шумоподавление и без излишней резкости (она подчёркивает «квадраты»)
             if (fpsIndex == 0) {
-                if (nrModes != null && nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
-                    b.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                if (nrModes != null && nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                    b.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
                 }
                 if (highZoom && edgeModes != null && edgeModes.contains(CaptureRequest.EDGE_MODE_FAST)) {
                     b.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
@@ -2500,8 +2501,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (warm != null) b.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, warm)
             }
-            if (mode == 1 && nrModes != null && nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
-                b.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            if (mode == 1 && nrModes != null && nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                b.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
             }
             // плавный автофокус при записи видео: без «наезда» размытия, когда двигаешь телефон
             if (isRecording && !focusLocked) {
