@@ -16,6 +16,8 @@ import android.content.ContentUris
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.LayerDrawable
 import android.util.LruCache
 import android.view.ViewOutlineProvider
 import android.widget.BaseAdapter
@@ -142,6 +144,10 @@ class MainActivity : AppCompatActivity() {
     private val ui = Handler(Looper.getMainLooper())
     private val hideZoomLabel = Runnable { zoomLabel.animate().alpha(0f).setDuration(450).start() }
     private var recPulse: ValueAnimator? = null
+    private var recOuter: GradientDrawable? = null
+    private var recInner: GradientDrawable? = null
+    private var recAnim: ValueAnimator? = null
+    private var recT = 0f
     private var dlg: AlertDialog? = null
     private var dlgProgress: ProgressBar? = null
     private var dlgStatus: TextView? = null
@@ -360,6 +366,7 @@ class MainActivity : AppCompatActivity() {
         nightBtn = findViewById(R.id.nightBtn)
         dayBtn = findViewById(R.id.dayBtn)
         aiBtn = findViewById(R.id.aiBtn)
+        setupRecBg()
 
         previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
@@ -2532,7 +2539,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Кнопка записи: белое кольцо и красный центр, которые плавно переходят из круга в скруглённый квадрат
+    private fun setupRecBg() {
+        val inset = dpx(6f)
+        val circleR = dpx(36f).toFloat()
+        val outer = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0xFFFFFFFF.toInt())
+            cornerRadius = circleR
+        }
+        val inner = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0xFFE53935.toInt())
+            cornerRadius = circleR - inset
+        }
+        val layer = LayerDrawable(arrayOf<Drawable>(outer, inner))
+        layer.setLayerInset(1, inset, inset, inset, inset)
+        recOuter = outer
+        recInner = inner
+        recBtn.background = layer
+    }
+
+    private fun animateRec(toSquare: Boolean) {
+        val outer = recOuter ?: return
+        val inner = recInner ?: return
+        val inset = dpx(6f).toFloat()
+        val circleR = dpx(36f).toFloat()
+        val squareR = dpx(14f).toFloat()
+        recAnim?.cancel()
+        recAnim = ValueAnimator.ofFloat(recT, if (toSquare) 1f else 0f).apply {
+            duration = 320
+            interpolator = DecelerateInterpolator(1.4f)
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                recT = t
+                val r = circleR + (squareR - circleR) * t
+                outer.cornerRadius = r
+                inner.cornerRadius = maxOf(0f, r - inset)
+            }
+            start()
+        }
+        // масштаб через tag, чтобы нажатие (pressFx) не сбивало уменьшение
+        val s = if (toSquare) 0.56f else 1f
+        recBtn.tag = s
+        recBtn.animate().scaleX(s).scaleY(s).setDuration(320)
+            .setInterpolator(DecelerateInterpolator(1.4f)).start()
+    }
+
     private fun setRecUi(on: Boolean) {
+        animateRec(on)
         recBtn.isSelected = on
         for (v in listOf<View>(qualityPill, fpsPill, flipBtn)) {
             v.isEnabled = !on
