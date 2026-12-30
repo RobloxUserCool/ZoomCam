@@ -85,7 +85,7 @@
             android:textSize="22sp" />
     </LinearLayout>
 
-    <!-- боковая колонка режимов -->
+    <!-- боковая колонка режимов: иконки-векторы, фон и обводка из селекторов btn_* -->
     <LinearLayout
         android:id="@+id/sideBar"
         android:layout_width="wrap_content"
@@ -98,33 +98,30 @@
             android:id="@+id/nightBtn"
             android:layout_width="50dp"
             android:layout_height="50dp"
-            android:background="@drawable/bg_moon"
+            android:background="@drawable/btn_moon"
             android:clickable="true"
             android:gravity="center"
-            android:text="🌙"
-            android:textSize="22sp" />
+            android:text="" />
 
         <TextView
             android:id="@+id/dayBtn"
             android:layout_width="50dp"
             android:layout_height="50dp"
             android:layout_marginTop="12dp"
-            android:background="@drawable/bg_sun"
+            android:background="@drawable/btn_sun"
             android:clickable="true"
             android:gravity="center"
-            android:text="☀️"
-            android:textSize="22sp" />
+            android:text="" />
 
         <TextView
             android:id="@+id/aiBtn"
             android:layout_width="50dp"
             android:layout_height="50dp"
             android:layout_marginTop="12dp"
-            android:background="@drawable/bg_ai"
+            android:background="@drawable/btn_ai"
             android:clickable="true"
             android:gravity="center"
-            android:text="✨"
-            android:textSize="22sp" />
+            android:text="" />
     </LinearLayout>
 
     <TextView
