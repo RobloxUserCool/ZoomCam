@@ -303,9 +303,8 @@ class MainActivity : AppCompatActivity() {
 
                 if (curZ != lastApplied) {
                     // до предела камеры зумит сама камера, остальное добираем увеличением картинки
-                    // аппаратный зум работает и во время записи: остаток до нужного зума добирает обрезка кадра,
-                    // как у айфона, поэтому картинка при сильном приближении чище
-                    val hwTop = hwMaxZ
+                    // при записи телефон не слушает зум камеры: держим её на 1x, весь зум делает обрезка кадра
+                    val hwTop = if (recording != null) 1f else hwMaxZ
                     val hw = curZ.coerceIn(minZ, maxOf(minZ, hwTop))
                     // аппаратный зум меняем только при заметном изменении, чтобы камера не дёргалась
                     if (abs(hw - lastHw) > 0.0005f * hw) {
@@ -651,8 +650,8 @@ class MainActivity : AppCompatActivity() {
             cur.stop()
             return
         }
-        // камера приближает сама до своего максимума, остаток делает обрезка кадра
-        val base = curZ.coerceIn(minZ, maxOf(minZ, hwMaxZ))
+        // до старта записи возвращаем камеру на 1x, дальше приближаем обрезкой кадра
+        val base = curZ.coerceIn(minZ, maxOf(minZ, 1f))
         camera?.cameraControl?.setZoomRatio(base)
         lastHw = base
         baseScale = curZ / base
@@ -3593,6 +3592,8 @@ private class ZoomProcessor : SurfaceProcessor {
     @Volatile var zoom = 1f
     @Volatile var offX = 0f
     @Volatile var offY = 0f
+    private var srcW = 1f
+    private var srcH = 1f
 
     private val thread = android.os.HandlerThread("zoom-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -3637,7 +3638,13 @@ private class ZoomProcessor : SurfaceProcessor {
             "void main(){gl_Position=aPos;vec2 t=(aTex-0.5)/uZoom+0.5+uOff;vTex=(uTm*vec4(t,0.0,1.0)).xy;}"))
         GLES20.glAttachShader(prog, shader(GLES20.GL_FRAGMENT_SHADER,
             "#extension GL_OES_EGL_image_external : require\nprecision mediump float;" +
-            "varying vec2 vTex;uniform samplerExternalOES sTex;void main(){gl_FragColor=texture2D(sTex,vTex);}"))
+            "varying vec2 vTex;uniform samplerExternalOES sTex;uniform vec2 uPx;uniform float uSharp;" +
+            "void main(){" +
+            "vec3 c=texture2D(sTex,vTex).rgb;" +
+            "vec3 b=texture2D(sTex,vTex+vec2(uPx.x,0.0)).rgb+texture2D(sTex,vTex-vec2(uPx.x,0.0)).rgb" +
+            "+texture2D(sTex,vTex+vec2(0.0,uPx.y)).rgb+texture2D(sTex,vTex-vec2(0.0,uPx.y)).rgb;" +
+            "vec3 o=c+uSharp*(c*4.0-b)*0.25;" +
+            "gl_FragColor=vec4(clamp(o,0.0,1.0),1.0);}"))
         GLES20.glLinkProgram(prog)
     }
 
@@ -3650,6 +3657,8 @@ private class ZoomProcessor : SurfaceProcessor {
 
     override fun onInputSurface(request: SurfaceRequest) {
         setup()
+        srcW = request.resolution.width.toFloat()
+        srcH = request.resolution.height.toFloat()
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
         val tex = t[0]
@@ -3699,6 +3708,9 @@ private class ZoomProcessor : SurfaceProcessor {
                 GLES20.glEnableVertexAttribArray(aTex)
                 GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uTm"), 1, false, outM, 0)
                 GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uZoom"), zoom)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uPx"), 1f / srcW, 1f / srcH)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uSharp"),
+                    if (zoom > 1.05f) minOf(0.8f, (zoom - 1f) * 0.3f) else 0f)
                 GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uOff"), offX, offY)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(0x8D65, tex)
