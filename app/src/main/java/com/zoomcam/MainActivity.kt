@@ -215,7 +215,7 @@ class MainActivity : AppCompatActivity() {
     private val photoLock = Any()
     private lateinit var focusBtn: TextView
     private lateinit var stabBtn: TextView
-    private var aiOn = true
+    private var aiOn = false   // ИИ-улучшение выключено при каждом запуске, включается вручную
     private var aiBusy = false
     private var lastVideoInfo = ""
     private var highZoom = false
