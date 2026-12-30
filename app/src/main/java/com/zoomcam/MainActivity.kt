@@ -323,26 +323,24 @@ class MainActivity : AppCompatActivity() {
     private fun applyStab(dt: Double) {
         val view = previewView
         if (view.width == 0 || view.height == 0) return
-        val target = if (stabOn && !isRecording && curZ >= 2.5f) 1f else 0f
-        stabAmt += (target - stabAmt) * (1.0 - Math.exp(-5.0 * dt)).toFloat()
+        val target = if (stabOn) 1f else 0f
+        stabAmt += (target - stabAmt) * (1.0 - Math.exp(-4.0 * dt)).toFloat()
         if (abs(stabAmt - target) < 0.001f) stabAmt = target
-        // небольшой запас по краям, чтобы при сдвиге не было чёрных полос
-        // не меньше 1, иначе пределы сдвига станут отрицательными и приложение упадёт
-        val rec = recording != null
-        zoomProcessor.zoom = if (rec) maxOf(1f, baseScale) else 1f
-        val s = maxOf(1f, (if (rec) 1f else baseScale) * (1f + 0.12f * stabAmt))
-        // сдвиг в пикселях = фокусное расстояние * зум * угол дрожи; знак при тесте может понадобиться поменять
+        // всё кадрирование делает GPU-конвейер: и превью, и записанное видео получают одинаковую картинку
+        // запас 10% плавно появляется вместе со стабилизацией, поэтому по краям не бывает чёрных полос
+        val z = maxOf(1f, baseScale) * (1f + 0.10f * stabAmt)
+        zoomProcessor.zoom = z
+        // вид не трогаем: сдвиг и зум идут только через GPU
+        if (view.scaleX != 1f) { view.scaleX = 1f; view.scaleY = 1f }
+        if (view.translationX != 0f) view.translationX = 0f
+        if (view.translationY != 0f) view.translationY = 0f
+        // сдвиг в долях кадра, ограничен краями, чтобы не показать пустоту
         val fpx = view.width * 0.77
-        val limX = (s - 1.0) * view.width / 2.0
-        val limY = (s - 1.0) * view.height / 2.0
-        val tx = (-fpx * curZ * shakeY * stabAmt).coerceIn(-limX, limX)
-        val ty = (-fpx * curZ * shakeX * stabAmt).coerceIn(-limY, limY)
-        if (abs(view.scaleX - s) > 0.0005f) {
-            view.scaleX = s.toFloat()
-            view.scaleY = s.toFloat()
-        }
-        if (abs(view.translationX - tx) > 0.3f) view.translationX = tx.toFloat()
-        if (abs(view.translationY - ty) > 0.3f) view.translationY = ty.toFloat()
+        val lim = maxOf(0.0, 0.5 - 0.5 / z)
+        val ox = (-fpx * curZ * shakeY * stabAmt / view.width / z).coerceIn(-lim, lim)
+        val oy = (-fpx * curZ * shakeX * stabAmt / view.height / z).coerceIn(-lim, lim)
+        zoomProcessor.offX = ox.toFloat()
+        zoomProcessor.offY = oy.toFloat()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -3536,6 +3534,8 @@ private class ZoomEffect(p: ZoomProcessor) : CameraEffect(
 
 private class ZoomProcessor : SurfaceProcessor {
     @Volatile var zoom = 1f
+    @Volatile var offX = 0f
+    @Volatile var offY = 0f
 
     private val thread = android.os.HandlerThread("zoom-gl").apply { start() }
     private val handler = Handler(thread.looper)
@@ -3576,8 +3576,8 @@ private class ZoomProcessor : SurfaceProcessor {
 
         prog = GLES20.glCreateProgram()
         GLES20.glAttachShader(prog, shader(GLES20.GL_VERTEX_SHADER,
-            "uniform mat4 uTm;uniform float uZoom;attribute vec4 aPos;attribute vec2 aTex;varying vec2 vTex;" +
-            "void main(){gl_Position=aPos;vec2 t=(aTex-0.5)/uZoom+0.5;vTex=(uTm*vec4(t,0.0,1.0)).xy;}"))
+            "uniform mat4 uTm;uniform float uZoom;uniform vec2 uOff;attribute vec4 aPos;attribute vec2 aTex;varying vec2 vTex;" +
+            "void main(){gl_Position=aPos;vec2 t=(aTex-0.5)/uZoom+0.5+uOff;vTex=(uTm*vec4(t,0.0,1.0)).xy;}"))
         GLES20.glAttachShader(prog, shader(GLES20.GL_FRAGMENT_SHADER,
             "#extension GL_OES_EGL_image_external : require\nprecision mediump float;" +
             "varying vec2 vTex;uniform samplerExternalOES sTex;void main(){gl_FragColor=texture2D(sTex,vTex);}"))
@@ -3642,6 +3642,7 @@ private class ZoomProcessor : SurfaceProcessor {
                 GLES20.glEnableVertexAttribArray(aTex)
                 GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uTm"), 1, false, outM, 0)
                 GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uZoom"), zoom)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uOff"), offX, offY)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(0x8D65, tex)
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "sTex"), 0)
