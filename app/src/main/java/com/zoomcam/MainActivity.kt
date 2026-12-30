@@ -1743,7 +1743,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeSideBtn(label: String): TextView {
+    private fun makeSideBtn(label: String, bgRes: Int): TextView {
         val t = TextView(this)
         t.text = label
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, aiBtn.textSize)
@@ -1751,13 +1751,13 @@ class MainActivity : AppCompatActivity() {
         t.setTextColor(aiBtn.textColors)
         t.typeface = aiBtn.typeface
         t.setPadding(aiBtn.paddingLeft, aiBtn.paddingTop, aiBtn.paddingRight, aiBtn.paddingBottom)
-        aiBtn.background?.constantState?.newDrawable()?.let { t.background = it.mutate() }
+        t.background = ContextCompat.getDrawable(this, bgRes)
         return t
     }
 
     private fun addExtraButtons() {
-        focusBtn = makeSideBtn("🎯")
-        stabBtn = makeSideBtn("🛡")
+        focusBtn = makeSideBtn("", R.drawable.btn_target)
+        stabBtn = makeSideBtn("", R.drawable.btn_shield)
         val parent = aiBtn.parent as? ViewGroup
         if (parent is LinearLayout) {
             val idx = parent.indexOfChild(aiBtn)
